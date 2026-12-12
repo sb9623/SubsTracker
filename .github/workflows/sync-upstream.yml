@@ -36,3 +36,40 @@ jobs:
             exit 1
           fi
           echo "Sync finished (or already up to date)."
+
+  keepalive:
+    # GitHub 会在公开仓库 60 天无活动后自动禁用定时工作流（定时运行本身不算活动）。
+    # 上游长期无更新时，最后提交超过 45 天后调用 API 重新启用本工作流，重置计时。
+    needs: sync
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: master
+      - name: Keep scheduled workflow active
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          last_commit=$(git log -1 --format=%ct)
+          age_days=$(( ( $(date +%s) - last_commit ) / 86400 ))
+          echo "Last commit age: ${age_days} day(s)"
+          if [ "$age_days" -lt 45 ]; then
+            echo "Under 45 days, no keepalive needed."
+            exit 0
+          fi
+          http_code=$(curl -s -o /tmp/keepalive.json -w "%{http_code}" -X PUT \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/workflows/sync-upstream.yml/enable")
+          cat /tmp/keepalive.json
+          echo "HTTP status: $http_code"
+          if [ "$http_code" != "204" ]; then
+            echo "::error::Keepalive enable call failed with HTTP $http_code."
+            exit 1
+          fi
+          echo "Scheduled workflow re-enabled; 60-day inactivity timer reset."
